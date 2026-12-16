@@ -104,6 +104,7 @@ jobs:
             build
 
       - name: Package unsigned IPA
+        id: package
         working-directory: target/${{ inputs.app_dir }}
         run: |
           APP_PATH=$(find build/DerivedData/Build/Products -maxdepth 3 -name "*.app" -type d | head -n1)
@@ -120,9 +121,12 @@ jobs:
           cd build
           zip -yr "${{ inputs.ipa_name }}.ipa" Payload
           ls -lh "${{ inputs.ipa_name }}.ipa"
+          # Абсолютный путь: upload-artifact@v4 отвергает '.'/'..' в относительных паттернах.
+          echo "ipa=$PWD/${{ inputs.ipa_name }}.ipa" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.ipa_name }}
-          path: target/${{ inputs.app_dir }}/build/${{ inputs.ipa_name }}.ipa
+          path: ${{ steps.package.outputs.ipa }}
+          if-no-files-found: error
           retention-days: 14
