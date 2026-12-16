@@ -26,8 +26,14 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
   -d '{"ref":"main","inputs":{"repo":"<you>/nails-mobile","ref":"main","app_dir":".","ipa_name":"nails-mobile-unsigned"}}'
 ```
 
-Готово ≈ 20–35 минут. Артефакт живёт 14 дней — **скачал и удали**, в публичном репо его
-может забрать любой залогиненный аккаунт.
+Готово ≈ 13 минут (проверено на реальном прогоне: Xcode 26.6 + iOS 26.5 SDK, IPA 12 МБ,
+`Payload/NailsMobile.app`, arm64, `code object is not signed at all`).
+
+Забрать последний IPA и заодно удалить артефакт с GitHub:
+
+```bash
+./get-latest-ipa.sh   # → ~/Downloads/nails-ipa/nails-mobile-unsigned.ipa
+```
 
 ## Установка на iPhone
 
