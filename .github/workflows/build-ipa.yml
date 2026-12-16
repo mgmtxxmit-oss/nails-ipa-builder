@@ -1,0 +1,128 @@
+name: Build unsigned iOS IPA (nails-mobile)
+
+# ПУБЛИЧНЫЙ билдер. Сам job крутится в этом публичном репо → macOS-минуты GitHub
+# не тарифицирует вообще (free for standard GitHub-hosted runners in public repositories).
+# Приватный репозиторий приложения подтягивается read-only deploy-ключом (secret DEPLOY_KEY),
+# поэтому код наружу не светится.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "owner/name репо с приложением"
+        required: true
+        default: "mgmtxxmit-oss/nails-mobile"
+      ref:
+        description: "Ветка / тег / commit"
+        required: false
+        default: "main"
+      app_dir:
+        description: "Папка с package.json внутри репо (. = корень)"
+        required: false
+        default: "."
+      ipa_name:
+        description: "Имя итогового .ipa"
+        required: false
+        default: "nails-mobile-unsigned"
+
+env:
+  CI: "1"
+  EXPO_NO_TELEMETRY: "1"
+  DOTENV_CONFIG_QUIET: "true"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout target project
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          persist-credentials: false
+          path: target
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Select newest Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          LATEST=$(ls -d /Applications/Xcode*.app | sort -V | tail -n1)
+          sudo xcode-select -s "$LATEST"
+          xcodebuild -version
+
+      - name: Cache npm + cocoapods downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-ios-${{ hashFiles('target/**/package-lock.json') }}
+          restore-keys: ${{ runner.os }}-ios-
+
+      - name: Install JS dependencies
+        working-directory: target/${{ inputs.app_dir }}
+        run: npm install --no-audit --no-fund
+
+      - name: Prebuild native iOS project
+        working-directory: target/${{ inputs.app_dir }}
+        run: npx expo prebuild --platform ios --non-interactive --clean
+
+      - name: Install CocoaPods dependencies
+        working-directory: target/${{ inputs.app_dir }}/ios
+        run: pod install
+
+      - name: Resolve workspace and scheme
+        id: target
+        working-directory: target/${{ inputs.app_dir }}
+        run: |
+          WORKSPACE=$(ls -d ios/*.xcworkspace | head -n1)
+          PROJECT=$(ls -d ios/*.xcodeproj | head -n1)
+          echo "workspace=$WORKSPACE" >> "$GITHUB_OUTPUT"
+          echo "scheme=$(basename "$PROJECT" .xcodeproj)" >> "$GITHUB_OUTPUT"
+          xcodebuild -list -workspace "$WORKSPACE"
+
+      - name: Build for device (unsigned)
+        working-directory: target/${{ inputs.app_dir }}
+        run: |
+          xcodebuild \
+            -workspace "${{ steps.target.outputs.workspace }}" \
+            -scheme "${{ steps.target.outputs.scheme }}" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build
+
+      - name: Package unsigned IPA
+        working-directory: target/${{ inputs.app_dir }}
+        run: |
+          APP_PATH=$(find build/DerivedData/Build/Products -maxdepth 3 -name "*.app" -type d | head -n1)
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::No .app bundle in build products"
+            find build/DerivedData/Build/Products -maxdepth 3
+            exit 1
+          fi
+          echo "Bundle: $APP_PATH"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP_PATH/Info.plist"
+          rm -rf build/Payload && mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          cd build
+          zip -yr "${{ inputs.ipa_name }}.ipa" Payload
+          ls -lh "${{ inputs.ipa_name }}.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.ipa_name }}
+          path: target/${{ inputs.app_dir }}/build/${{ inputs.ipa_name }}.ipa
+          retention-days: 14
